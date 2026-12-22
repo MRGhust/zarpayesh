@@ -7,15 +7,17 @@ const APP_BASE_URL =
   process.env.NEXT_PUBLIC_APP_URL ||
   "https://zarpayesh-five.vercel.app";
 
-const SEO_TITLE = "زرپایش | قیمت لحظه‌ای دلار، طلا ۱۸ عیار و سکه امامی";
+const SEO_TITLE = "زرپایش | پایش لحظه‌ای دلار، تتر، طلا ۱۸ عیار، سکه و نقره";
 const SEO_DESCRIPTION =
-  "سامانه هوشمند پایش لحظه‌ای قیمت دلار، طلا ۱۸ عیار، سکه امامی و ارزهای آزاد از TGJU همراه با نمودار تکنیکال شمعی، حباب‌سنج سکه و محاسبه‌گر فاکتور طلا.";
+  "ایستگاه حرفه‌ای پایش زنده قیمت دلار، تتر، یورو، درهم، طلا ۱۸ عیار، آبشده، نقره، سکه امامی و صندوق‌های طلا از TGJU همراه با نمودار تکنیکال مقایسه‌ای، حباب‌سنج سکه، ماشین‌حساب فاکتور و سبد دارایی.";
 
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#040814",
-  colorScheme: "dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#090a0d" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f4ef" },
+  ],
 };
 
 export const metadata: Metadata = {
@@ -29,27 +31,24 @@ export const metadata: Metadata = {
   category: "finance",
   keywords: [
     "قیمت لحظه ای دلار",
-    "قیمت دلار امروز",
+    "قیمت تتر امروز",
     "قیمت طلا ۱۸ عیار",
+    "قیمت طلای آبشده",
     "قیمت سکه امامی",
     "حباب سکه",
     "محاسبه فاکتور طلا",
-    "محاسبه اجرت طلا",
-    "قیمت مثقال طلا",
+    "محاسبه مظنه و عیار",
+    "قیمت نقره ۹۹۹",
+    "صندوق طلای عیار",
     "انس جهانی طلا",
-    "قیمت یورو",
-    "قیمت درهم امارات",
-    "قیمت لیر ترکیه",
-    "قیمت گریونا اوکراین",
-    "مبدل ارز به تومان و ریال",
+    "دلار مستتر در طلا",
     "نمودار تکنیکال دلار و طلا",
-    "شبکه اطلاع رسانی طلا و ارز",
     "TGJU",
     "زرپایش",
     "ZarPayesh",
   ],
-  authors: [{ name: "ZarPayesh Financial Terminal", url: APP_BASE_URL }],
-  creator: "ZarPayesh Financial Terminal",
+  authors: [{ name: "ZarPayesh Financial Workstation", url: APP_BASE_URL }],
+  creator: "ZarPayesh",
   publisher: "ZarPayesh",
   alternates: {
     canonical: "/",
@@ -60,11 +59,9 @@ export const metadata: Metadata = {
   robots: {
     index: true,
     follow: true,
-    nocache: false,
     googleBot: {
       index: true,
       follow: true,
-      noimageindex: false,
       "max-video-preview": -1,
       "max-image-preview": "large",
       "max-snippet": -1,
@@ -106,7 +103,7 @@ export const metadata: Metadata = {
         width: 1200,
         height: 630,
         type: "image/png",
-        alt: "زرپایش؛ پایش لحظه‌ای قیمت دلار، طلا ۱۸ عیار، سکه امامی و نمودار تکنیکال",
+        alt: "زرپایش؛ پایش لحظه‌ای قیمت دلار، تتر، طلا ۱۸ عیار، سکه امامی و نمودار تکنیکال",
       },
     ],
   },
@@ -125,14 +122,17 @@ export const metadata: Metadata = {
   },
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem('zarpayesh.theme');var m=t==='light'?'light':'dark';document.documentElement.setAttribute('data-theme',m);}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();`;
+
 export default function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
   return (
-    <html lang="fa" dir="rtl">
+    <html lang="fa" dir="rtl" data-theme="dark" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <link
           rel="preload"
           href="/fonts/Vazirmatn-Variable.woff2"
@@ -142,8 +142,8 @@ export default function RootLayout({
         />
         <StructuredData />
       </head>
-      <body className="bg-obsidian font-sans text-on-surface antialiased selection:bg-bullion/20 selection:text-bullion-light">
-        {children}
+      <body className="zp-grain font-sans text-zp-text antialiased selection:bg-zp-gold-soft selection:text-zp-gold-bright">
+        <div className="relative z-10">{children}</div>
       </body>
     </html>
   );

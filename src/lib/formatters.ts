@@ -1,6 +1,14 @@
-import { CurrencyUnit } from "@/types/market";
+import type { CurrencyUnit } from "@/types/market";
 
 const PERSIAN_DIGITS = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
+
+export function isUsdSymbol(symbolOrId?: string): boolean {
+  return (
+    symbolOrId === "ons" ||
+    symbolOrId === "silver" ||
+    symbolOrId === "silver_ons"
+  );
+}
 
 export function toPersianDigits(
   input: number | string | undefined | null,
@@ -21,9 +29,9 @@ export function formatPrice(
   amount: number,
   unit: CurrencyUnit = "toman",
   includeUnit = false,
-  isOunce = false,
+  isUsd = false,
 ): string {
-  if (isOunce) {
+  if (isUsd) {
     const formatted = formatNumberWithCommas(Math.round(amount * 100) / 100);
     return includeUnit
       ? `${toPersianDigits(formatted)} دلار`
@@ -36,6 +44,17 @@ export function formatPrice(
   return includeUnit
     ? `${persianStr} ${unit === "toman" ? "تومان" : "ریال"}`
     : persianStr;
+}
+
+export function formatSignedPrice(
+  amount: number,
+  unit: CurrencyUnit = "toman",
+  includeUnit = false,
+  isUsd = false,
+): string {
+  if (!Number.isFinite(amount)) return "—";
+  const prefix = amount > 0 ? "+" : amount < 0 ? "-" : "";
+  return `${prefix}${formatPrice(Math.abs(amount), unit, includeUnit, isUsd)}`;
 }
 
 export function formatPercent(percent: number): {
@@ -59,4 +78,44 @@ export function parseLocalizedNumber(input: string): number {
     .replace(/[,٬،\s]/g, "")
     .replace("٫", ".");
   return /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : NaN;
+}
+
+/**
+ * Formats large IRR/Toman numbers into readable Persian scale words
+ * (e.g., 252260000 -> "۲۵۲ میلیون و ۲۶۰ هزار تومان") to prevent zero-miscounting.
+ */
+export function formatHumanPersianScale(
+  amount: number,
+  unitLabel = "تومان",
+): string {
+  if (!Number.isFinite(amount) || amount <= 0) return `۰ ${unitLabel}`;
+  const rounded = Math.round(amount);
+  const scales: [number, string][] = [
+    [1_000_000_000_000, "هزار میلیارد"],
+    [1_000_000_000, "میلیارد"],
+    [1_000_000, "میلیون"],
+    [1_000, "هزار"],
+  ];
+
+  let remaining = rounded;
+  const parts: string[] = [];
+
+  for (const [value, label] of scales) {
+    if (remaining >= value) {
+      const count = Math.floor(remaining / value);
+      remaining -= count * value;
+      parts.push(`${toPersianDigits(formatNumberWithCommas(count))} ${label}`);
+      if (parts.length >= 2) break;
+    }
+  }
+
+  if (parts.length === 0) {
+    return `${toPersianDigits(formatNumberWithCommas(rounded))} ${unitLabel}`;
+  }
+
+  if (parts.length < 2 && remaining > 0 && rounded < 1_000_000) {
+    parts.push(toPersianDigits(formatNumberWithCommas(remaining)));
+  }
+
+  return `${parts.join(" و ")} ${unitLabel}`;
 }

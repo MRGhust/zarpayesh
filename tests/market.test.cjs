@@ -135,3 +135,45 @@ test("localized amount parsing and percent signs are consistent", () => {
   assert.match(formatters.formatPercent(-2).text, /^-/);
   assert.equal(formatters.formatPrice(100, "rial"), "۱٬۰۰۰");
 });
+
+test("formatHumanPersianScale produces readable Persian words", () => {
+  assert.equal(
+    formatters.formatHumanPersianScale(252260000, "تومان"),
+    "۲۵۲ میلیون و ۲۶۰ هزار تومان",
+  );
+  assert.equal(
+    formatters.formatHumanPersianScale(2500000000, "تومان"),
+    "۲ میلیارد و ۵۰۰ میلیون تومان",
+  );
+  assert.equal(formatters.formatHumanPersianScale(0, "تومان"), "۰ تومان");
+});
+
+test("parseIntradayCandles extracts OHLC candles safely", () => {
+  const now = Date.now();
+  const html = `$("#ChartBlock-1").msHighcharts({ chartData: [[${now - 2000},100,110,95,105],[${now},105,112,102,108]], title: 'x' });`;
+  const candles = historyModule.parseIntradayCandles(html, now);
+  assert.equal(candles.length, 2);
+  assert.equal(candles[0].open, 100);
+  assert.equal(candles[0].high, 110);
+  assert.equal(candles[0].low, 95);
+  assert.equal(candles[0].price, 105);
+});
+
+test("expanded catalog keeps all 21 bot asset IDs and new funds", async () => {
+  const botAssets = [
+    "usd", "eur", "aed", "gbp", "try", "cad", "chf", "cny", "iqd", "azn", "rub", "uah",
+    "geram18", "geram24", "mesghal", "ons", "sekee", "sekeb", "nim", "rob", "gerami",
+  ];
+  const result = await createMarket(async () => ({
+    ok: true,
+    text: async () => liveHtml,
+  }))();
+  for (const id of botAssets) {
+    assert.ok(result.items[id], `missing bot asset ${id}`);
+  }
+  assert.ok(result.items.usdt, "missing tether");
+  assert.ok(result.items.abshodeh, "missing melted gold");
+  assert.ok(result.items.silver999, "missing silver999");
+  assert.ok(Array.isArray(result.fundList) && result.fundList.length === 4, "missing gold ETFs");
+});
+

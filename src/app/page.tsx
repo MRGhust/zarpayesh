@@ -1,93 +1,180 @@
 "use client";
-import { useState, useEffect, useCallback, useRef } from "react";
-import { CurrencyUnit, ViewTab, MarketDataResponse } from "@/types/market";
-import { MarqueeTicker } from "@/components/shell/MarqueeTicker";
-import { MasterHeader } from "@/components/shell/MasterHeader";
-import { NavigationTabs } from "@/components/shell/NavigationTabs";
-import { MasterFooter } from "@/components/shell/MasterFooter";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MotionConfig, motion } from "framer-motion";
+import { AlertTriangle, X } from "lucide-react";
+import type {
+  CurrencyUnit,
+  MarketDataResponse,
+  MarketItem,
+  ThemeMode,
+  ViewTab,
+} from "@/types/market";
+import { LiveTapeTicker } from "@/components/shell/LiveTapeTicker";
+import { TopCommandBar } from "@/components/shell/TopCommandBar";
+import { WorkspaceNav } from "@/components/shell/WorkspaceNav";
+import { MobileDock } from "@/components/shell/MobileDock";
+import { CommandPaletteModal } from "@/components/shell/CommandPaletteModal";
+import { AssetDetailDrawer } from "@/components/shell/AssetDetailDrawer";
 import { PriceAlertModal } from "@/components/shell/PriceAlertModal";
-import { MobileNav } from "@/components/shell/MobileNav";
 import { OfflineIndicator } from "@/components/shell/PWAInstallPrompt";
+import { MasterFooter } from "@/components/shell/MasterFooter";
+import { OverviewView } from "@/components/views/OverviewView";
 import { ForexView } from "@/components/views/ForexView";
 import { GoldView } from "@/components/views/GoldView";
-import { WatchlistView } from "@/components/views/WatchlistView";
-import { ConverterView } from "@/components/views/ConverterView";
+import { TechnicalView } from "@/components/views/TechnicalView";
+import { ToolsView } from "@/components/views/ToolsView";
 import { readAlerts, saveAlerts } from "@/lib/alerts";
-import { formatPrice, formatPercent } from "@/lib/formatters";
+import { readFavorites, toggleFavoriteSymbol } from "@/lib/favorites";
+
+const SYNC_INTERVAL_MS = 20000;
 
 export default function HomePage() {
-  const [activeTab, setActiveTab] = useState<ViewTab>("forex"),
-    [unit, setUnit] = useState<CurrencyUnit>("toman"),
-    [data, setData] = useState<MarketDataResponse | null>(null);
-  const [syncing, setSyncing] = useState(false),
-    [error, setError] = useState(""),
-    [modal, setModal] = useState(false),
-    [search, setSearch] = useState(""),
-    [converter, setConverter] = useState("price_dollar_rl"),
-    [sound, setSound] = useState(false),
-    [notice, setNotice] = useState("");
+  const [activeTab, setActiveTab] = useState<ViewTab>("overview");
+  const [unit, setUnit] = useState<CurrencyUnit>("toman");
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [data, setData] = useState<MarketDataResponse | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState("");
+  const [syncProgress, setSyncProgress] = useState(0);
+
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [alertModalOpen, setAlertModalOpen] = useState(false);
   const [alertSymbol, setAlertSymbol] = useState("price_dollar_rl");
-  const openAlert = (symbol?: string) => {
-    setAlertSymbol(symbol || "price_dollar_rl");
-    setModal(true);
-  };
-  const request = useRef<AbortController | null>(null);
+  const [activeAlertsCount, setActiveAlertsCount] = useState(0);
+
+  const [inspectSymbol, setInspectSymbol] = useState<string | null>(null);
+  const [technicalSymbol, setTechnicalSymbol] = useState("price_dollar_rl");
+  const [converterSymbol, setConverterSymbol] = useState("price_dollar_rl");
+
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [sound, setSound] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [flashMap, setFlashMap] = useState<Record<string, "up" | "down">>({});
+
+  const requestRef = useRef<AbortController | null>(null);
+  const prevPricesRef = useRef<Record<string, number>>({});
+  const lastSyncAtRef = useRef<number>(Date.now());
+
+  const refreshAlertsCount = useCallback(() => {
+    setActiveAlertsCount(readAlerts().filter((a) => !a.triggered).length);
+  }, []);
+
   const fetchRates = useCallback(async () => {
-    request.current?.abort();
+    requestRef.current?.abort();
     const controller = new AbortController();
-    request.current = controller;
+    requestRef.current = controller;
     setSyncing(true);
     const timeout = setTimeout(() => controller.abort(), 12000);
+
     try {
       const response = await fetch("/api/market", {
         cache: "no-store",
         signal: controller.signal,
       });
       if (!response.ok) throw new Error("API unavailable");
-      const result = await response.json();
-      if (!result?.items || !Array.isArray(result.forexList))
-        throw new Error("Invalid market");
-      if (request.current === controller) {
+      const result: MarketDataResponse = await response.json();
+      if (!result?.items || !Array.isArray(result.forexList)) {
+        throw new Error("Invalid market response");
+      }
+
+      if (requestRef.current === controller) {
+        // Compute live tick flash directions against previous fetch
+        const nextFlash: Record<string, "up" | "down"> = {};
+        const prev = prevPricesRef.current;
+        const hasPrev = Object.keys(prev).length > 0;
+        const updatedPrices: Record<string, number> = {};
+
+        for (const item of Object.values(result.items)) {
+          if (item.dataQuality !== "live") continue;
+          updatedPrices[item.symbol] = item.priceRial;
+          if (hasPrev && prev[item.symbol] !== undefined) {
+            if (item.priceRial > prev[item.symbol]) nextFlash[item.symbol] = "up";
+            else if (item.priceRial < prev[item.symbol]) nextFlash[item.symbol] = "down";
+          }
+        }
+        prevPricesRef.current = updatedPrices;
+
+        if (Object.keys(nextFlash).length > 0) {
+          setFlashMap(nextFlash);
+          setTimeout(() => setFlashMap({}), 1400);
+        }
+
         setData(result);
+        lastSyncAtRef.current = Date.now();
+        setSyncProgress(0);
         setError(
           result.source === "fallback"
-            ? "منبع زنده در دسترس نیست؛ قیمت نمونه نمایش داده نمی‌شود."
+            ? "منبع زنده TGJU موقتاً در دسترس نیست؛ قیمت نمونه نمایش داده نمی‌شود."
             : "",
         );
       }
     } catch (e) {
       if (e instanceof Error && e.name === "AbortError") return;
-      if (request.current === controller)
-        setError(
-          "ارتباط با منبع برقرار نشد؛ آخرین نرخ‌های دریافت‌شده ممکن است قدیمی باشند.",
-        );
+      if (requestRef.current === controller) {
+        setError("ارتباط با سرور برقرار نشد؛ آخرین نرخ‌های دریافت‌شده نمایش داده می‌شوند.");
+      }
     } finally {
       clearTimeout(timeout);
-      if (request.current === controller) setSyncing(false);
+      if (requestRef.current === controller) setSyncing(false);
     }
   }, []);
 
+  // Init preferences & keyboard shortcut (Ctrl/Cmd + K)
   useEffect(() => {
-    void fetchRates();
-    const interval = setInterval(() => {
-      if (!document.hidden) void fetchRates();
-    }, 20000);
-    const visible = () => {
-      if (!document.hidden) void fetchRates();
-    };
-    document.addEventListener("visibilitychange", visible);
+    setFavorites(readFavorites());
+    refreshAlertsCount();
     try {
       setSound(localStorage.getItem("zarpayesh.sound") === "on");
       if (localStorage.getItem("zarpayesh.unit") === "rial") setUnit("rial");
+      const savedTheme = localStorage.getItem("zarpayesh.theme");
+      const initialTheme: ThemeMode = savedTheme === "light" ? "light" : "dark";
+      setTheme(initialTheme);
+      document.documentElement.setAttribute("data-theme", initialTheme);
     } catch {}
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("zarpayesh-alerts", refreshAlertsCount);
     return () => {
-      clearInterval(interval);
-      document.removeEventListener("visibilitychange", visible);
-      request.current?.abort();
-      request.current = null;
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("zarpayesh-alerts", refreshAlertsCount);
+    };
+  }, [refreshAlertsCount]);
+
+  // Polling + radial countdown timer
+  useEffect(() => {
+    void fetchRates();
+    const syncTimer = setInterval(() => {
+      if (!document.hidden) void fetchRates();
+    }, SYNC_INTERVAL_MS);
+
+    const progressTimer = setInterval(() => {
+      if (!document.hidden) {
+        const elapsed = Date.now() - lastSyncAtRef.current;
+        setSyncProgress(Math.min(1, elapsed / SYNC_INTERVAL_MS));
+      }
+    }, 250);
+
+    const onVisible = () => {
+      if (!document.hidden) void fetchRates();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      clearInterval(syncTimer);
+      clearInterval(progressTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+      requestRef.current?.abort();
     };
   }, [fetchRates]);
 
+  // Check browser alerts against fresh live quotes
   useEffect(() => {
     if (!data) return;
     const alerts = readAlerts();
@@ -98,8 +185,9 @@ export default function HomePage() {
         item?.dataQuality !== "live" ||
         !item.observedAt ||
         Date.now() - Date.parse(item.observedAt) > 180000
-      )
+      ) {
         return false;
+      }
       return alert.direction === "above"
         ? item.priceRial >= alert.threshold
         : item.priceRial <= alert.threshold;
@@ -115,7 +203,9 @@ export default function HomePage() {
       return;
     }
     setNotice(
-      `هشدار قیمت: ${triggered.map((a) => data.items[a.symbol].title).join("، ")} به آستانهٔ تعیین‌شده رسید.`,
+      `هشدار قیمت فعال شد: ${triggered
+        .map((a) => data.items[a.symbol]?.title || a.symbol)
+        .join("، ")} به قیمت هدف رسید.`,
     );
     if (sound) {
       const audio = new Audio("/sounds/alert.wav");
@@ -123,264 +213,273 @@ export default function HomePage() {
     }
   }, [data, sound]);
 
-  const visible = (items = Object.values(data?.items || {})) =>
-    items.filter((item) => item.dataQuality === "live");
-  const forex = visible(data?.forexList || []),
-    gold = visible(data?.goldList || []),
-    coins = visible(data?.coinList || []),
-    all = [...forex, ...gold, ...coins];
+  const filterLive = (list?: MarketItem[]) =>
+    (list || []).filter((i) => i.dataQuality === "live");
 
-  const selectConverter = (symbol: string) => {
-    setConverter(symbol);
-    setActiveTab("converter");
-    setSearch("");
-  };
+  const forexLive = useMemo(() => filterLive(data?.forexList), [data?.forexList]);
+  const goldLive = useMemo(() => filterLive(data?.goldList), [data?.goldList]);
+  const coinLive = useMemo(() => filterLive(data?.coinList), [data?.coinList]);
+  const fundLive = useMemo(() => filterLive(data?.fundList), [data?.fundList]);
+  const allLive = useMemo(
+    () => [...forexLive, ...goldLive, ...coinLive, ...fundLive],
+    [forexLive, goldLive, coinLive, fundLive],
+  );
 
-  const toggleUnit = (value: CurrencyUnit) => {
-    setUnit(value);
+  const toggleUnit = (u: CurrencyUnit) => {
+    setUnit(u);
     try {
-      localStorage.setItem("zarpayesh.unit", value);
+      localStorage.setItem("zarpayesh.unit", u);
     } catch {}
   };
 
-  const status = error
-    ? "ارتباط ناموفق"
-    : data?.source === "cache"
-      ? "آخرین دادهٔ ذخیره‌شده"
-      : data
-        ? "دادهٔ دریافتی TGJU"
-        : "در حال دریافت";
+  const toggleTheme = () => {
+    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    try {
+      localStorage.setItem("zarpayesh.theme", next);
+    } catch {}
+  };
 
-  // 4 Key Market Benchmarks for Top Pulse Strip
-  const benchmarks = [
-    { item: data?.items["price_dollar_rl"], tab: "forex" as ViewTab },
-    { item: data?.items["geram18"], tab: "gold" as ViewTab },
-    { item: data?.items["sekee"], tab: "gold" as ViewTab },
-    { item: data?.items["ons"], tab: "gold" as ViewTab },
-  ].filter((b) => b.item?.dataQuality === "live");
+  const handleToggleFavorite = (symbol: string) => {
+    setFavorites(toggleFavoriteSymbol(symbol));
+  };
+
+  const openAlert = (symbol?: string) => {
+    setAlertSymbol(symbol || "price_dollar_rl");
+    setAlertModalOpen(true);
+  };
+
+  const openChart = (symbol: string) => {
+    setTechnicalSymbol(symbol);
+    setActiveTab("technical");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const openConverter = (symbol: string) => {
+    setConverterSymbol(symbol);
+    setActiveTab("tools");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const dataStatus = error
+    ? "اختلال موقت"
+    : data?.source === "cache"
+      ? "آخرین کش معتبر"
+      : data
+        ? "متصل به TGJU"
+        : "در حال اتصال";
+
+  const inspectedItem = inspectSymbol ? data?.items[inspectSymbol] ?? null : null;
 
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-clip text-on-surface flex flex-col pb-safe md:pb-0">
-      <header className="sticky top-0 z-40 w-full max-w-full">
-        <div className="hidden sm:block">
-          <MarqueeTicker items={all} unit={unit} />
-        </div>
-        <MasterHeader
-          unit={unit}
-          onToggleUnit={toggleUnit}
-          onOpenAlertModal={() => openAlert()}
-          onSync={fetchRates}
-          isSyncing={syncing}
-          searchQuery={search}
-          onSearchChange={setSearch}
-          soundEnabled={sound}
-          dataStatus={status}
-          onToggleSound={() => {
-            const next = !sound;
-            setSound(next);
-            try {
-              localStorage.setItem("zarpayesh.sound", next ? "on" : "off");
-            } catch {}
-            if (next) {
-              const audio = new Audio("/sounds/alert.wav");
-              void audio.play().catch(() => {});
-            }
-          }}
-        />
-        <div className="hidden md:block">
-          <NavigationTabs
-            activeTab={activeTab}
-            onTabChange={(tab) => {
-              setActiveTab(tab);
-              setSearch("");
-            }}
-          />
-        </div>
-      </header>
-
-      <main className="flex-1 min-w-0 max-w-7xl w-full mx-auto px-2.5 sm:px-6 py-3.5 sm:py-6">
-        <div
-          role="status"
-          className={`flex flex-wrap justify-between items-center gap-2 text-[11px] sm:text-xs px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl mb-4 sm:mb-5 border min-w-0 ${
-            error
-              ? "text-loss-text bg-loss-surface border-loss-border"
-              : "text-on-surface-variant bg-obsidian-card/80 border-white/5"
-          }`}
-        >
-          <span className="min-w-0 break-words">
-            {error ||
-              `${status} • ${
-                data
-                  ? new Date(data.timestamp).toLocaleString("fa-IR", {
-                      timeZone: "Asia/Tehran",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                      month: "short",
-                      day: "numeric",
-                    })
-                  : "لطفاً چند لحظه صبر کنید"
-              }`}
-          </span>
-          <a
-            className="text-bullion font-semibold hover:underline whitespace-nowrap shrink-0"
-            href="https://t.me/az_be_ma_mabot"
-            target="_blank"
-            rel="noreferrer"
-          >
-            بات تلگرام زرپایش ↗
-          </a>
-        </div>
-
-        {/* Key Market Benchmarks Pulse Bar */}
-        {benchmarks.length > 0 && !search.trim() && (
-          <section
-            aria-label="شاخص‌های کلیدی بازار"
-            className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3.5 mb-5 sm:mb-6"
-          >
-            {benchmarks.map(({ item, tab }) => {
-              if (!item) return null;
-              const pct = formatPercent(item.changePercent);
-              const isOunce = item.id === "ons";
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab)}
-                  className="min-w-0 text-right bg-obsidian-card/85 hover:bg-obsidian-surface border border-white/[0.07] hover:border-bullion/35 rounded-2xl p-2.5 sm:p-4 transition-all active:scale-[0.99]"
-                >
-                  <div className="flex items-center justify-between gap-1 min-w-0">
-                    <span className="text-[11px] sm:text-xs font-bold text-on-surface truncate">
-                      {item.title}
-                    </span>
-                    <span
-                      dir="ltr"
-                      className={`text-[10px] sm:text-[11px] font-num font-bold shrink-0 ${
-                        pct.isPositive
-                          ? "text-gain-text"
-                          : pct.isNeutral
-                            ? "text-on-surface-variant"
-                            : "text-loss-text"
-                      }`}
-                    >
-                      {pct.text}
-                    </span>
-                  </div>
-                  <p
-                    className="font-num text-sm sm:text-xl font-black text-bullion-light mt-1.5 sm:mt-2 truncate"
-                    dir="ltr"
-                  >
-                    {formatPrice(item.priceToman, unit, false, isOunce)}{" "}
-                    <span className="text-[10px] font-normal text-on-surface-variant">
-                      {isOunce ? "دلار" : unit === "rial" ? "ریال" : "تومان"}
-                    </span>
-                  </p>
-                </button>
-              );
-            })}
-          </section>
-        )}
-
-        {notice && (
-          <div
-            role="alert"
-            className="glass-panel rounded-xl p-3.5 sm:p-4 mb-4 sm:mb-5 flex justify-between items-center gap-3 text-xs sm:text-sm border border-bullion/40 min-w-0"
-          >
-            <span className="min-w-0 break-words">{notice}</span>
-            <button
-              type="button"
-              aria-label="بستن اعلان"
-              onClick={() => setNotice("")}
-              className="h-8 w-8 flex items-center justify-center rounded-lg hover:bg-white/10 shrink-0"
-            >
-              ×
-            </button>
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col w-full max-w-[100vw] overflow-x-clip pb-safe-dock md:pb-0">
+        <header className="sticky top-0 z-40 w-full">
+          <div className="hidden sm:block">
+            <LiveTapeTicker
+              items={allLive}
+              unit={unit}
+              flashMap={flashMap}
+              onSelectAsset={(sym) => setInspectSymbol(sym)}
+            />
           </div>
-        )}
+          <TopCommandBar
+            unit={unit}
+            onToggleUnit={toggleUnit}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onOpenCommandPalette={() => setPaletteOpen(true)}
+            onOpenAlertModal={() => openAlert()}
+            activeAlertsCount={activeAlertsCount}
+            onSync={fetchRates}
+            isSyncing={syncing}
+            syncProgress={syncProgress}
+            soundEnabled={sound}
+            onToggleSound={() => {
+              const next = !sound;
+              setSound(next);
+              try {
+                localStorage.setItem("zarpayesh.sound", next ? "on" : "off");
+              } catch {}
+              if (next) {
+                const audio = new Audio("/sounds/alert.wav");
+                void audio.play().catch(() => {});
+              }
+            }}
+            dataStatus={dataStatus}
+            isLiveError={Boolean(error)}
+            onGoHome={() => setActiveTab("overview")}
+          />
+          <div className="hidden md:block">
+            <WorkspaceNav activeTab={activeTab} onTabChange={setActiveTab} />
+          </div>
+        </header>
 
-        {!data ? (
-          <div
-            className="glass-panel p-10 sm:p-16 rounded-2xl text-center text-on-surface-variant text-sm"
-            role="status"
-          >
-            {syncing ? (
-              "در حال دریافت نرخ‌های بازار…"
-            ) : (
+        <main className="flex-1 w-full max-w-[1380px] mx-auto px-3 sm:px-6 py-5 sm:py-7 min-w-0">
+          {error && (
+            <div
+              role="alert"
+              className="mb-5 rounded-xl bg-zp-loss-soft border border-zp-loss-border px-4 py-3 flex items-center justify-between gap-3 text-xs text-zp-loss-text"
+            >
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                {error}
+              </span>
               <button
                 type="button"
-                className="text-bullion font-bold px-4 py-2 rounded-xl bg-bullion/10 border border-bullion/30"
                 onClick={fetchRates}
+                className="font-bold underline whitespace-nowrap"
               >
-                تلاش دوباره برای دریافت قیمت
+                تلاش مجدد
               </button>
-            )}
-          </div>
-        ) : search.trim() ? (
-          <ForexView
-            items={all}
-            unit={unit}
-            onSelectConverter={selectConverter}
-            onOpenAlertModal={openAlert}
-            searchQuery={search}
-          />
-        ) : (
-          <>
-            {activeTab === "forex" && (
-              <ForexView
-                items={forex}
-                unit={unit}
-                onSelectConverter={selectConverter}
-                onOpenAlertModal={openAlert}
-                searchQuery=""
-              />
-            )}
-            {activeTab === "gold" && (
-              <GoldView
-                goldItems={gold}
-                coinItems={coins}
-                unit={unit}
-                onOpenAlertModal={openAlert}
-                onSelectConverter={selectConverter}
-              />
-            )}
-            {activeTab === "watchlist" && (
-              <WatchlistView
-                forexItems={forex}
-                goldItems={gold}
-                coinItems={coins}
-                unit={unit}
-                onSelectConverter={selectConverter}
-                onOpenAlertModal={openAlert}
-              />
-            )}
-            {activeTab === "converter" && (
-              <ConverterView
-                forexItems={forex}
-                goldItems={gold}
-                coinItems={coins}
-                unit={unit}
-                initialSymbol={converter}
-              />
-            )}
-          </>
-        )}
-      </main>
+            </div>
+          )}
 
-      <MasterFooter />
-      <OfflineIndicator />
-      <MobileNav
-        activeTab={activeTab}
-        onTabChange={(tab) => {
-          setActiveTab(tab);
-          setSearch("");
-        }}
-      />
-      <PriceAlertModal
-        initialSymbol={alertSymbol}
-        isOpen={modal}
-        onClose={() => setModal(false)}
-        items={all.filter((item) => item.dataQuality === "live")}
-        unit={unit}
-      />
-    </div>
+          {notice && (
+            <div
+              role="alert"
+              className="mb-5 zp-card rounded-xl px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm border-zp-border-strong"
+            >
+              <span className="text-zp-text font-medium">{notice}</span>
+              <button
+                type="button"
+                aria-label="بستن اعلان"
+                onClick={() => setNotice("")}
+                className="h-8 w-8 rounded-lg hover:bg-zp-elevated flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {!data ? (
+            <div className="space-y-5" role="status" aria-label="در حال دریافت نرخ‌های بازار">
+              <div className="h-14 w-2/3 max-w-md rounded-xl zp-skeleton" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-44 rounded-2xl zp-skeleton" />
+                ))}
+              </div>
+              <div className="h-24 rounded-2xl zp-skeleton" />
+              <div className="h-80 rounded-2xl zp-skeleton" />
+              {!syncing && (
+                <div className="text-center pt-4">
+                  <button
+                    type="button"
+                    onClick={fetchRates}
+                    className="h-10 px-5 rounded-xl zp-btn-gold text-xs"
+                  >
+                    تلاش دوباره برای دریافت نرخ‌ها
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            >
+              {activeTab === "overview" && (
+                <OverviewView
+                  allLive={allLive}
+                  itemsMap={data.items}
+                  analytics={data.analytics}
+                  unit={unit}
+                  favorites={favorites}
+                  flashMap={flashMap}
+                  onToggleFavorite={handleToggleFavorite}
+                  onInspectAsset={(sym) => setInspectSymbol(sym)}
+                  onOpenChart={openChart}
+                  onOpenConverter={openConverter}
+                  onOpenAlert={openAlert}
+                  onNavigate={setActiveTab}
+                />
+              )}
+              {activeTab === "forex" && (
+                <ForexView
+                  items={forexLive}
+                  unit={unit}
+                  favorites={favorites}
+                  flashMap={flashMap}
+                  onToggleFavorite={handleToggleFavorite}
+                  onInspectAsset={(sym) => setInspectSymbol(sym)}
+                  onSelectConverter={openConverter}
+                  onOpenAlertModal={openAlert}
+                />
+              )}
+              {activeTab === "gold" && (
+                <GoldView
+                  goldItems={goldLive}
+                  coinItems={coinLive}
+                  fundItems={fundLive}
+                  unit={unit}
+                  flashMap={flashMap}
+                  onInspectAsset={(sym) => setInspectSymbol(sym)}
+                  onOpenAlertModal={openAlert}
+                  onSelectConverter={openConverter}
+                />
+              )}
+              {activeTab === "technical" && (
+                <TechnicalView
+                  allLive={allLive}
+                  unit={unit}
+                  initialSymbol={technicalSymbol}
+                  onInspectAsset={(sym) => setInspectSymbol(sym)}
+                  onOpenAlert={openAlert}
+                />
+              )}
+              {activeTab === "tools" && (
+                <ToolsView
+                  allLive={allLive}
+                  unit={unit}
+                  initialSymbol={converterSymbol}
+                  onOpenAlertModal={openAlert}
+                />
+              )}
+            </motion.div>
+          )}
+        </main>
+
+        <MasterFooter />
+        <OfflineIndicator />
+        <MobileDock activeTab={activeTab} onTabChange={setActiveTab} />
+
+        <CommandPaletteModal
+          isOpen={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          items={allLive}
+          unit={unit}
+          theme={theme}
+          onSelectAsset={(sym) => setInspectSymbol(sym)}
+          onOpenChart={openChart}
+          onNavigate={setActiveTab}
+          onToggleUnit={toggleUnit}
+          onToggleTheme={toggleTheme}
+          onOpenAlerts={() => openAlert()}
+        />
+
+        <AssetDetailDrawer
+          item={inspectedItem}
+          unit={unit}
+          isFavorite={inspectedItem ? favorites.includes(inspectedItem.symbol) : false}
+          onClose={() => setInspectSymbol(null)}
+          onToggleFavorite={handleToggleFavorite}
+          onOpenChart={openChart}
+          onOpenConverter={openConverter}
+          onOpenAlert={openAlert}
+        />
+
+        <PriceAlertModal
+          isOpen={alertModalOpen}
+          onClose={() => setAlertModalOpen(false)}
+          items={allLive}
+          unit={unit}
+          initialSymbol={alertSymbol}
+        />
+      </div>
+    </MotionConfig>
   );
 }
